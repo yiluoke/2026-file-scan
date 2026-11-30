@@ -4,6 +4,7 @@ import asyncio
 import logging
 import math
 import time
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import openai
@@ -168,11 +169,18 @@ class RetrievalService:
                 except Exception:
                     logger.warning("search_event_write_failed request_id=%s", request_id)
 
+    @asynccontextmanager
+    async def search_connection(self, trace):
+        trace.stage = SearchStage.DB_CONNECTION
+        async with self.engine.connect() as c:
+            if trace.debug:
+                trace.debug.capture_sql(c, trace)
+            yield c
+
     async def _search(self, request, request_id, trace):
         filters = request.filters()
         profile = None
-        trace.stage = SearchStage.DB_CONNECTION
-        async with self.engine.connect() as c:
+        async with self.search_connection(trace) as c:
             trace.stage = SearchStage.SEARCH_SCOPE
             c = await c.execution_options(
                 isolation_level="REPEATABLE READ", postgresql_readonly=True
@@ -210,8 +218,7 @@ class RetrievalService:
                 raise SearchError(
                     "SEARCH_TIMEOUT", retryable=True, timeout_kind="embedding_timeout"
                 ) from None
-        trace.stage = SearchStage.DB_CONNECTION
-        async with self.engine.connect() as c:
+        async with self.search_connection(trace) as c:
             trace.stage = SearchStage.SEARCH_SCOPE
             c = await c.execution_options(
                 isolation_level="REPEATABLE READ", postgresql_readonly=True
@@ -246,26 +253,23 @@ class RetrievalService:
                     if scope["scan_status"] != "succeeded" or counts["unknown_documents"]
                     else ("incomplete" if any(counts.values()) else "complete")
                 )
-                ranked = []
+                lanes = ([], [], [])
                 if vector is None:
                     if await repo.has_candidates(c, eligible, filters):
                         raise SearchError("SEARCH_UNAVAILABLE", retryable=True)
                 elif eligible:
                     trace.stage = SearchStage.VECTOR_SEARCH
-                    ranked = fuse(
-                        await repo.lanes(
-                            c,
-                            request.query,
-                            vector,
-                            eligible,
-                            filters,
-                            self.config.candidate_limit,
-                            semantic_minimum=self.config.semantic_min_cosine_similarity,
-                            trace=trace,
-                        )
+                    if trace.debug:
+                        trace.debug.embedding_dimensions = len(vector)
+                    lanes = await repo.lanes(
+                        c, request.query, vector, eligible, filters, self.config.candidate_limit,
+                        semantic_minimum=self.config.semantic_min_cosine_similarity, trace=trace,
                     )
+                ranked = fuse(lanes)
                 trace.stage = SearchStage.EVIDENCE
                 rows = await repo.hydrate(c, [key for key, _ in ranked])
+                if trace.debug:
+                    trace.debug.candidates(lanes, ranked, rows)
                 records, reasons, result_state = await assemble(
                     c, ranked, rows, scope["release_id"], request.retrieval_setting, self.config,
                     search_mode=scope["search_mode"],
@@ -303,8 +307,7 @@ class RetrievalService:
                     self.config.response_bytes,
                 )
         # 別の最新読み取りで採用切替・台帳変更を検出し、途中の結果を返さない。
-        trace.stage = SearchStage.DB_CONNECTION
-        async with self.engine.connect() as c:
+        async with self.search_connection(trace) as c:
             trace.stage = SearchStage.FRESHNESS_CHECK
             await c.execute(
                 text("SELECT set_config('statement_timeout', :timeout, true)"),

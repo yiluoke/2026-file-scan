@@ -2,3 +2,5 @@
 # 接続キーFILE_SCAN_SEARCH_API_KEYは環境変数で別途設定します。
 search:
   test_mode: true
+  debug_log: false  # trueで検索要求と固定応答を標準エラーへ出力します
+  # debug_log_file: /var/log/file-search/search-debug.log  # 指定時は日付別ファイルに出力

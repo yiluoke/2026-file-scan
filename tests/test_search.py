@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 
 import httpx
 import pytest
@@ -115,6 +118,77 @@ def publish_first(fixture, **kwargs):
     )
 
 
+def debug_events(lines):
+    events = []
+    for _, group in groupby(lines, key=lambda line: line["seq"]):
+        parts = list(group)
+        if "fragment" in parts[0]:
+            events.append(json.loads("".join(p["fragment"] for p in parts)))
+        else:
+            events.append(parts[0])
+    return events
+
+
+def test_search_debug_logs_sql_lane_ranks_and_full_db_candidate(search_db, caplog):
+    settings, _, _, _, factory, _ = search_db
+    publication = publish_first(search_db)
+    caplog.set_level(logging.DEBUG, logger="search.debug")
+    with factory(config=SearchSettings(settings, "search-test-key", debug_log=True)) as client:
+        response = client.post("/search-with-status", json=body(), headers=AUTH)
+    assert response.is_success
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "search.debug"]
+    assert {e["request_id"] for e in lines} == {response.headers["x-request-id"]}
+    events = debug_events(lines)
+    sql = [e for e in events if e["event"] == "sql"]
+    assert any("pgroonga_tokenize" in e["statement"] and body()["query"] in e["parameters"].values() for e in sql)
+    vector_sql = next(e for e in sql if "<=>" in e["statement"])
+    assert vector_sql["parameters"]["query_embedding"] == {"dimensions": 3}
+    lanes = next(e["lanes"] for e in events if e["event"] == "candidates")
+    for lane in ("vector", "fulltext", "identifier"):
+        assert lanes[lane]["count"] == 1
+        assert lanes[lane]["hits"][0]["rank"] == 1
+        assert lanes[lane]["hits"][0]["publication_id"] == publication
+    candidate = next(e for e in events if e["event"] == "candidate")
+    assert candidate["content_text"].strip() == "日次締め E1203 の発生条件は締め状態が確定済みの場合です。"
+    assert candidate["chunk_id"] == response.json()["records"][0]["metadata"]["chunk_id"]
+    assert events[-1]["body"] == response.json()
+
+
+def test_debug_concurrent_searches_keep_sql_and_excluded_candidates_with_their_request(search_db, caplog):
+    settings, _, _, _, factory, _ = search_db
+    publish_first(search_db)
+    both_searching = asyncio.Barrier(2)
+
+    async def embed(query, profile):
+        await both_searching.wait()
+        return [1.0, 0.0, 0.0]
+
+    caplog.set_level(logging.DEBUG, logger="search.debug")
+    queries = ("E1203 について search-test-key", "洋梨ジャム")
+    with factory(config=SearchSettings(settings, "search-test-key", debug_log=True), embedder=embed) as client:
+        def search(query):
+            payload = body(query=query, retrieval_setting={"top_k": 1, "score_threshold": 1.0})
+            return client.post("/retrieval", json=payload, headers=AUTH)
+
+        with ThreadPoolExecutor(max_workers=2) as threads:
+            replies = list(threads.map(search, queries))
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "search.debug"]
+    assert {line["request_id"] for line in lines} == {r.headers["x-request-id"] for r in replies}
+    for query, response in zip(queries, replies, strict=True):
+        assert response.is_success
+        events = debug_events([line for line in lines if line["request_id"] == response.headers["x-request-id"]])
+        sql = [e for e in events if e["event"] == "sql"]
+        assert [e["parameters"]["query"] for e in sql if "pgroonga_tokenize" in e["statement"]] == [
+            query.replace("search-test-key", "[REDACTED]")
+        ]
+        if "search-test-key" in query:
+            terms = [value for e in sql for key, value in e["parameters"].items() if key.startswith("search_text_")]
+            assert terms and all(value == "[REDACTED]" for value in terms)
+        assert any(e["event"] == "candidate" for e in events)
+        assert events[-1]["body"] == response.json()
+    assert replies[1].json() == {"records": []}
+
+
 def test_publish_search_and_ingestion_remains_draft(search_db):
     settings, engine, gen, release, factory, calls = search_db
     pub = publish_first(search_db)
@@ -154,15 +228,26 @@ def test_publish_search_and_ingestion_remains_draft(search_db):
         assert client.post("/search-with-status", json=body(), headers=AUTH).status_code == 200
 
 
-def test_unpublished_not_returned_and_compat_rejects_incomplete(search_db):
-    _, _, _, _, factory, calls = search_db
-    with factory() as client:
+@pytest.mark.parametrize("debug", [False, True])
+def test_unpublished_not_returned_and_compat_rejects_incomplete(search_db, caplog, debug):
+    settings, _, _, _, factory, calls = search_db
+    caplog.set_level(logging.DEBUG, logger="search.debug")
+    with factory(config=SearchSettings(settings, "search-test-key", debug_log=debug)) as client:
         result = client.post("/search-with-status", json=body(), headers=AUTH)
         assert result.status_code == 200, result.text
         assert result.json()["records"] == []
         assert result.json()["retrieval_status"]["pending_updates"] == 1
-        assert client.post("/retrieval", json=body(), headers=AUTH).status_code == 409
+        denied = client.post("/retrieval", json=body(), headers=AUTH)
+        assert denied.status_code == 409
     assert calls == []
+    lines = [json.loads(r.getMessage()) for r in caplog.records if r.name == "search.debug"]
+    if debug:
+        events = debug_events([line for line in lines if line["request_id"] == denied.headers["x-request-id"]])
+        counts = next(e for e in events if e["event"] == "candidates")
+        assert counts["count"] == 0 and all(lane["count"] == 0 for lane in counts["lanes"].values())
+        assert events[-1]["status"] == 409 and events[-1]["body"] == denied.json()
+    else:
+        assert lines == []
 
 
 def test_update_excludes_old_current_and_history_is_explicit(search_db):

@@ -27,6 +27,8 @@ class SearchSettings:
     config_version: str = "poc-v2"
     test_mode: bool = False
     semantic_min_cosine_similarity: float = 0.0
+    debug_log: bool = False
+    debug_log_file: Path | None = None
 
 
 def load_search_settings(path):
@@ -44,6 +46,16 @@ def load_search_settings(path):
     test_mode = search.get("test_mode", False)
     if not isinstance(test_mode, bool):
         raise ConfigError("search.test_modeにはtrueまたはfalseが必要です")
+    debug_log = search.get("debug_log", False)
+    if not isinstance(debug_log, bool):
+        raise ConfigError("search.debug_logにはtrueまたはfalseが必要です")
+    filename = search.get("debug_log_file")
+    log_path = None
+    if filename is not None:
+        if (not isinstance(filename, str) or not filename.strip()
+                or filename.split("/")[-1] in {"", ".", ".."} or "\x00" in filename):
+            raise ConfigError("search.debug_log_fileにはログのファイル名を指定してください")
+        log_path = Path(path).expanduser().absolute().parent / filename
     minimum = search.get("semantic_min_cosine_similarity", 0.0)
     if isinstance(minimum, bool) or not isinstance(minimum, (int, float)) or not 0 <= minimum <= 1:
         raise ConfigError("search.semantic_min_cosine_similarityには0以上1以下の数値が必要です")
@@ -53,7 +65,8 @@ def load_search_settings(path):
     if not key or any(c in key for c in "\r\n\x00"):
         raise ConfigError("FILE_SCAN_SEARCH_API_KEYを設定してください")
     return SearchSettings(
-        settings, key, test_mode=test_mode, semantic_min_cosine_similarity=float(minimum)
+        settings, key, test_mode=test_mode, semantic_min_cosine_similarity=float(minimum),
+        debug_log=debug_log, debug_log_file=log_path,
     )
 
 

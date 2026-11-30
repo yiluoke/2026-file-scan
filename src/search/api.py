@@ -23,6 +23,7 @@ from file_scan.storage import _open_no_follow
 from search import repository as repo
 from search import schema as s
 from search.config import async_database
+from search.debug_log import SearchDebugLog, configured_secrets
 from search.errors import SearchError, SearchStage, SearchTrace
 from search.evidence import IMAGE_ASSET_ROLES
 from search.models import SearchInput, SearchRequest, SearchResponse, RetrievalResponse
@@ -62,6 +63,7 @@ def error_response(error, state):
 class RequestBoundary:
     def __init__(self, app, config):
         self.app, self.config = app, config
+        self.secrets = configured_secrets(config) if config.debug_log else ()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -78,6 +80,10 @@ class RequestBoundary:
             state["gateway_request_id"] = (
                 gateway_id.decode("ascii") if re.fullmatch(rb"[0-9a-f]{32}", gateway_id) else "-"
             )
+            if self.config.debug_log and scope["method"] == "POST":
+                trace.debug = SearchDebugLog(request_id, self.secrets)
+                trace.debug.write("received", method=scope["method"], path=scope["path"])
+                send = trace.debug.capture_response(send)
         try:
             if protected and not hmac.compare_digest(
                 headers.get(b"authorization", b""), b"Bearer " + self.config.api_key.encode()
@@ -211,6 +217,8 @@ def create_app(config, *, engine=None, embedder=None, allow_history=False):
 
     async def run_search(payload, request, *, standard=False):
         trace = request.state.search_trace
+        if trace.debug:
+            trace.debug.request(payload)
         if config.test_mode:
             trace.stage = SearchStage.RESPONSE
             return fixed_response(request.state.request_id, config.config_version)

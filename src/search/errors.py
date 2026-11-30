@@ -4,6 +4,10 @@ import asyncio
 from dataclasses import dataclass, field
 from enum import Enum
 from time import monotonic
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from search.debug_log import SearchDebugLog
 
 
 class SearchStage(Enum):
@@ -27,6 +31,7 @@ class SearchTrace:
     stage: SearchStage = SearchStage.REQUEST_BODY
     started: float = field(default_factory=monotonic)
     http_deadline: asyncio.Timeout | None = None
+    debug: "SearchDebugLog | None" = None
 
     def diagnostics(self):
         return {

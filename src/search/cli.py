@@ -50,8 +50,14 @@ def main(argv=None):
 
             if not 1 <= args.port <= 65535:
                 raise ValueError("invalid_port")
-            app = create_app(load_search_settings(args.config), allow_history=args.allow_history)
-            uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
+            settings = load_search_settings(args.config)
+            app = create_app(settings, allow_history=args.allow_history)
+            log_config = uvicorn.config.LOGGING_CONFIG
+            if settings.debug_log:
+                from search.debug_log import uvicorn_debug_config
+
+                log_config = uvicorn_debug_config(log_config, settings.debug_log_file)
+            uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False, log_config=log_config)
             return 0
         settings = load_config(args.config)
         engine = open_database(settings.database_url)

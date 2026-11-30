@@ -1,6 +1,6 @@
 """同一スナップショットで予定原本・採用済み候補・検索経路を読む。"""
 
-from sqlalchemy import and_, func, literal_column, or_, select, text
+from sqlalchemy import and_, bindparam, func, literal_column, or_, select, text
 
 from file_scan.db import tables as core
 from search import schema as s
@@ -214,7 +214,9 @@ async def lanes(connection, query, vector, publication_ids, filters, limit, *, s
     allowed = candidate_filter(publication_ids, filters)
     stable = [s.publications.c.generation_id, s.chunks.c.chunk_id, s.chunks.c.publication_id]
     key = [s.chunks.c.publication_id, s.chunks.c.chunk_id]
-    distance = s.chunks.c.embedding.cosine_distance(vector)
+    distance = s.chunks.c.embedding.cosine_distance(
+        bindparam("query_embedding", vector, type_=s.chunks.c.embedding.type)
+    )
     max_distance = 1.0 - semantic_minimum
     similarity_matches = distance < 1.0 if max_distance == 1.0 else distance <= max_distance
     dense = (
