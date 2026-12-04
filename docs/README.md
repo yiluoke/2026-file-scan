@@ -8,6 +8,8 @@
 | C++・Qtソース取込（`cpp-scan`） | [ソースから仕様書を作る流れ](cpp-scan/機能説明資料.md) | [解析範囲・生成物・受け渡し条件](cpp-scan/仕様書.md) | [CodeWikiの導入と生成・取込の運用](cpp-scan/本番導入仕様.md) |
 | 検索API（`file-search`） | [公開した資料から回答の根拠を探す流れ](file-search/機能説明資料.md) | [公開条件・APIの入出力・出典](file-search/仕様書.md) | [検索DB・HTTPS・常駐化・障害対応](file-search/本番導入仕様.md) |
 
+Dify Studioでチャットを構築する場合は、[出典付き回答の基本Chatflow](superpowers/specs/2026-11-21-dify-chatflow-design.md) と、[引用した画面キャプチャ・図も表示する別Chatflow](superpowers/specs/2026-12-03-dify-cited-figures-chatflow-design.md) の設計書を参照してください。
+
 ## 機能のつながり
 
 通常の文書は `file-scan` で収集・変換します。C++・Qtのソースは `cpp-scan` で解析し、生成したMarkdownを同じ文書取込処理へ渡します。どちらもDBに登録した時点では下書きです。管理者が対象版と世代を選んで公開すると、`file-search` から根拠と出典を取得できます。
